@@ -548,6 +548,49 @@ public class SqliteConnectionFactoryTest : IDisposable
         }
     }
 
+    [Theory, InlineData(false), InlineData(true)]
+    public void Clear_reclaims_connection_leaked_with_transaction(bool openReader)
+    {
+        using var connection = new SqliteConnection(ConnectionString);
+        connection.Open();
+        connection.ExecuteNonQuery("CREATE TABLE Data (Value); INSERT INTO Data VALUES (1), (2);");
+
+        var statement = LeakConnection(openReader);
+        GC.Collect();
+
+        SqliteConnection.ClearPool(connection);
+
+        // SQLite doesn't release the closed connection, or roll back its transaction, until this is gone
+        statement?.Dispose();
+
+        // This would fail if the leaked transaction was still holding the write lock
+        connection.DefaultTimeout = 1;
+        connection.ExecuteNonQuery("DELETE FROM Data;");
+        Assert.Equal(0L, connection.ExecuteScalar<long>("SELECT COUNT(*) FROM Data;"));
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static sqlite3_stmt? LeakConnection(bool openReader)
+        {
+            // Don't add using!
+            var connection = new SqliteConnection(ConnectionString);
+            connection.Open();
+            connection.BeginTransaction();
+            connection.ExecuteNonQuery("INSERT INTO Data VALUES (3);");
+
+            if (!openReader)
+            {
+                return null;
+            }
+
+            var command = connection.CreateCommand();
+            command.CommandText = "SELECT * FROM Data;";
+            var reader = command.ExecuteReader();
+            Assert.True(reader.Read());
+
+            return reader.Handle;
+        }
+    }
+
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();

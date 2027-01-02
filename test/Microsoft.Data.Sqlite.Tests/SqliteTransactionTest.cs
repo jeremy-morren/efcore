@@ -4,6 +4,8 @@
 using System;
 using System.Data;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Microsoft.Data.Sqlite.Properties;
 using Xunit;
@@ -446,6 +448,44 @@ public class SqliteTransactionTest
         connection.Handle!.Dispose();
 
         Assert.True(transaction.ExternalRollback);
+    }
+
+    [Theory, InlineData(false), InlineData(true)]
+    public void Connection_is_collected_when_transaction_is_abandoned(bool openReader)
+    {
+        // Connections and statements are finalized in no particular order, so use enough of them to hit both
+        var handles = Enumerable.Range(0, 100).Select(_ => AbandonTransaction(openReader)).ToList();
+
+        // The first pass runs the finalizers; the second one collects the objects they kept alive
+        for (var i = 0; i < 2; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        Assert.All(handles, h => Assert.False(h.IsAlive));
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static WeakReference AbandonTransaction(bool openReader)
+        {
+            // Don't add using!
+            var connection = new SqliteConnection("Data Source=:memory:;Pooling=False");
+            connection.Open();
+            connection.BeginTransaction();
+
+            // Write something so there's a transaction to roll back when the handle is released
+            CreateTestTable(connection);
+            connection.ExecuteNonQuery("INSERT INTO TestTable VALUES (1), (2)");
+
+            if (openReader)
+            {
+                var command = connection.CreateCommand();
+                command.CommandText = "SELECT * FROM TestTable";
+                Assert.True(command.ExecuteReader().Read());
+            }
+
+            return new WeakReference(connection.Handle);
+        }
     }
 
     [Fact]
