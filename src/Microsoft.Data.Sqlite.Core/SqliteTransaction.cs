@@ -46,7 +46,10 @@ public class SqliteTransaction : DbTransaction
             IsolationLevel == IsolationLevel.Serializable && !deferred
                 ? "BEGIN IMMEDIATE;"
                 : "BEGIN;");
-        sqlite3_rollback_hook(connection.Handle, RollbackExternal, null);
+
+        // The hook is rooted by a GCHandle until it's cleared. Use a weak reference to keep it from rooting the connection
+        // (and the native handle) when the transaction is never disposed.
+        sqlite3_rollback_hook(connection.Handle, OnRollback, new WeakReference<SqliteTransaction>(this));
     }
 
     /// <summary>
@@ -238,7 +241,15 @@ public class SqliteTransaction : DbTransaction
         }
     }
 
-    private void RollbackExternal(object userData)
+    private static void OnRollback(object userData)
+    {
+        if (((WeakReference<SqliteTransaction>)userData).TryGetTarget(out var transaction))
+        {
+            transaction.RollbackExternal();
+        }
+    }
+
+    private void RollbackExternal()
     {
         // SQLite invokes this while it rolls back, which includes the implicit rollback inside
         // sqlite3_close_v2. The handle is being released by then, so clearing the hook through it

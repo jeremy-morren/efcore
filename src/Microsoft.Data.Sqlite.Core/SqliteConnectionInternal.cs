@@ -206,8 +206,24 @@ internal class SqliteConnectionInternal
 
     public void Dispose()
     {
+        ClearRollbackHook();
         _db.Dispose();
         _pool = null;
+        GC.SuppressFinalize(this);
+    }
+
+    // NB: SafeHandle has a critical finalizer, so this is guaranteed to run before _db and its statements are released.
+    ~SqliteConnectionInternal()
+        => ClearRollbackHook();
+
+    // Closing the handle frees the hook's GCHandle, but if there are unfinalized statements, SQLite defers rolling back the
+    // open transaction until they're gone. Calling the hook at that point would crash the process.
+    private void ClearRollbackHook()
+    {
+        if (_db is { IsClosed: false, IsInvalid: false })
+        {
+            sqlite3_rollback_hook(_db, null, null);
+        }
     }
 
     private string QuotePassword(string password)
